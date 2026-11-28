@@ -33,7 +33,7 @@ Dua alur remote yang dijalankan dari HP via Telegram, di atas app lokal `ai-vid-
 | Job state dashboard disimpan di `globalThis` Map (hilang saat restart/HMR) | `app/api/episodes/[id]/{render,tts,visuals}/route.js` |
 | Upload YouTube sudah mendukung `publishAt` (`private` + ISO), thumbnail long-form, manifest `youtube_uploads.json` | `dashboard/lib/youtube.js` |
 | 2 episode nyata sudah terjadwal seluruhnya (7 video `private` + publishAt) | `episodes/*/output/youtube_uploads.json` |
-| Kuota YouTube: `videos.insert` 1.600 unit, `thumbnails.set` 50, default 10.000/hari → maks 6 video/hari; 1 paket = 6.400 unit | dokumentasi YouTube Data API v3 |
+| Kuota YouTube (aturan resmi per 2026-11-12) | `videos.insert` punya **bucket sendiri: 100 call/hari, biaya 1 unit/call**; `thumbnails.set` 50 unit dan `videos.list` 1 unit dari pool bersama **10.000 unit/hari**; reset tengah malam **Pacific Time** (≈08:00 WIB). Sumber: developers.google.com/youtube/data/determine_quota_cost |
 | `hermes send -t telegram:<chat>:<thread>` bisa kirim pesan/media tanpa agent | `hermes send --help` |
 
 **Konsekuensi desain:** pusat kendali adalah **CLI lokal** yang tidak butuh dashboard hidup; Hermes hanya dispatcher + notifier. Semua state di file, bukan di memori agent atau `globalThis`.
@@ -173,10 +173,10 @@ Append-only, satu entri per stage-run:
 ### 6.4 `jobs/upload-quota.json`
 
 ```json
-{ "date": "2026-12-05", "units": 6400 }
+{ "date": "2026-12-05", "inserts": 4, "units": 250 }
 ```
 
-Reset otomatis bila `date` ≠ tanggal hari ini (WIB). Biaya yang dicatat: 1.650 unit per video (1.600 insert + 50 thumbnail untuk long).
+`date` memakai tanggal **Pacific Time** (bukan WIB) karena di situlah kuota di-reset; CLI menghitung tanggal PT dari waktu sekarang, bukan dari jam lokal. `inserts` = jumlah `videos.insert` hari itu (bucket 100/hari). `units` = biaya dari pool 10.000/hari (thumbnail 50 per long-form, `videos.list` 1 per verifikasi).
 
 ## 7. Kontrak CLI `scripts/vidgen.mjs`
 
@@ -254,7 +254,7 @@ Tidak ada endpoint baru, tidak ada auth baru, tidak ada perubahan pada `page.jsx
 
 State: `awaiting_final` → (gate `final`) → `package_ready` → `schedule` → gate `upload` → `upload` → `uploaded`.
 
-1. **Daftar paket** (`vidgen packages`) memakai `listEpisodes()`:
+1. **Daftar paket** (`vidgen packages`) membaca `episodes/*/episode.json` + `output/` + `youtube_uploads.json` lewat `lib/vidgen/packages.mjs` (root-aware, tidak bergantung `process.cwd()`):
    - `ready` — `deliverables.long.videoFile` ada **dan** 3 short ada **dan** `uploadRecord == null`.
    - `scheduled` — ada `uploadRecord.publishAt` di masa depan.
    - `published` — `publishAt` sudah lewat.
@@ -262,7 +262,7 @@ State: `awaiting_final` → (gate `final`) → `package_ready` → `schedule` �
 2. **Identifier**: nomor urut dalam daftar + judul; `slug` diterima sebagai input alternatif.
 3. **Jadwal**: input `YYYY-MM-DD HH:mm` dianggap **WIB (+07:00)**; ISO ber-offset juga diterima. Ditolak bila `< now + 2 menit`, atau bila ada video yang belum punya jadwal.
 4. **Summary wajib**: `schedule` hanya menyimpan usulan; `upload` menolak (exit 2) sampai `gate upload --approve`. Summary memuat: judul tiap video (potong 60 char), jadwal WIB + ISO, `privacy: private → publishAt`, thumbnail long-form (ada/tidak), total unit kuota, sisa kuota hari itu.
-5. **Kuota**: `cost = 1650 × jumlah video`; tolak bila `units + cost > 9000`. Peringatan bila paket >1 hari berturut-turut (info saja).
+5. **Kuota**: guard memakai dua batas resmi YouTube — `inserts + jumlah video paket > 100` → tolak; `units + (50 × jumlah long) + jumlah video (verifikasi) > 9.500` → tolak (margin 500 dari 10.000). Tanggal kuota dihitung dalam **Pacific Time**, bukan WIB. Kuota tidak bisa dibaca dari API; CLI menghitungnya sendiri di `jobs/upload-quota.json` dan angka riil hanya bisa dilihat di Google Cloud Console → **IAM & Admin → Quotas** (filter `YouTube Data API v3`).
 6. **Idempotent**: upload per deliverable, `recordUpload()` setelah masing-masing sukses. Deliverable yang sudah punya record dengan `publishAt` sama → skip; dengan `publishAt` berbeda → exit 3 (butuh keputusan user, jangan menimpa).
 7. **Verifikasi**: setelah `videos.insert`, `verifyUpload(videoId, {title, publishAt})`; `publishAt` harus sama dalam toleransi ±60 detik dan `privacyStatus == private`. Gagal verifikasi → tandai `unverified` di state, laporkan, jangan klaim sukses.
 8. **Kegagalan parsial**: paket 4 video, video ke-3 gagal → state menyimpan `results` 1–2, `resume` melanjutkan dari video ke-3.
@@ -348,7 +348,7 @@ Unit (`node --test tests/vidgen/`), murni tanpa proses eksternal:
 1. `gate-transitions` — setiap stage menolak jalan tanpa gate prasyarat (exit 2).
 2. `revision-loop` — reject menulis catatan, stage berikutnya menerima `--instruction`.
 3. `schedule-parse` — `2026-12-05 19:00` → `2026-12-05T19:00:00+07:00`; tolak masa lalu/format salah.
-4. `quota-guard` — 4 video = 6.600; paket kedua hari sama ditolak; reset harian.
+4. `quota-guard` — 4 video = 4 insert + 200 unit (1 thumbnail long + 4 verifikasi) → lolos; paket ke-97 dalam satu hari ditolak; reset mengikuti tanggal Pacific Time (bukan WIB).
 5. `package-readiness` — fixture episode: `ready` / `scheduled` / `published` dari `youtube_uploads.json`.
 6. `upload-idempotency` — skip record dengan publishAt sama, tolak publishAt berbeda (fake YouTube client).
 7. `research-validation` — `<3` sumber / klaim `verified` dengan 1 sumber → exit 3.
@@ -381,7 +381,7 @@ Manual (butuh user, setelah implementasi):
 |---|---|
 | Chrome Flow harus login & tidak dipakai bersamaan | CLI preflight `flow_generate_episode.mjs --mode status`; satu job `clips` pada satu waktu (lock file `jobs/.clips.lock`) |
 | Render HyperFrames bisa > 20 menit di PC ini | detached + notifikasi; test resume (kasus 10) |
-| Kuota YouTube 10.000/hari | guard §10.5, tampil di summary |
+| Kuota YouTube: 100 `videos.insert`/hari + 10.000 unit pool/hari, reset 08:00 WIB | guard §10.5 (hitung sendiri, tanggal PT), angka riil dicek di Cloud Console |
 | Bot Telegram batas 50 MB video | preview 15 detik 480p, bukan `final.mp4` penuh |
 | `thread_id` salah → pesan jatuh ke DM utama tanpa error | verifikasi target dengan `hermes send --list telegram` sebelum wiring & setelah restart gateway |
 | Dua pipeline paralel (`productions/` vs `episodes/`) | alur baru hanya menyentuh `episodes/`; `productions/` tidak diubah |
