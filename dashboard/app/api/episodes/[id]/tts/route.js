@@ -32,12 +32,17 @@ export async function POST(request, { params }) {
     body = {};
   }
 
-  const tier = body.tier === "paid" ? "paid" : "free";
+  const tier = ["local", "free", "paid"].includes(body.tier) ? body.tier : "local";
   const model = typeof body.model === "string" && body.model.trim() ? body.model.trim() : "";
   const voice = typeof body.voice === "string" && body.voice.trim() ? body.voice.trim() : "";
   const force = Boolean(body.force);
 
-  const label = tier === "paid" ? `PAID (ElevenLabs${model ? ` / ${model}` : ""})` : "FREE (Gemini TTS)";
+  const label =
+    tier === "local"
+      ? "LOCAL GPU (OmniVoice Clone · 0 cr)"
+      : tier === "paid"
+      ? `PAID (ElevenLabs${model ? ` / ${model}` : ""})`
+      : "FREE (Gemini TTS)";
   const state = {
     status: "running",
     tier,

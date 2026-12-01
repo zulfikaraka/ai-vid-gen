@@ -8,6 +8,8 @@ const ENV_PATH = path.join(PROJECT_ROOT, ".env");
 const ALLOWED_ENV_KEYS = new Set([
   "ELEVENLABS_API_KEY",
   "ELEVENLABS_VOICE_ID",
+  "VOICEMAKER_API_KEY",
+  "VOICEMAKER_VOICE_ID",
   "FLOW_PROJECT_ID",
   "GEMINI_API_KEY",
   "GROQ_API_KEY",
@@ -98,6 +100,54 @@ async function testElevenLabs(apiKey) {
   }
 }
 
+async function testVoicemaker(apiKey) {
+  if (!apiKey) return { configured: false, ok: false, voices: [] };
+  try {
+    const res = await fetch("https://developer.voicemaker.in/api/v1/voice/list", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ language: "id-ID" }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(10000),
+    });
+    const text = await res.text().catch(() => "");
+    let d = {};
+    try {
+      d = JSON.parse(text);
+    } catch {
+      d = {};
+    }
+    if (!res.ok || d.success === false) {
+      return {
+        configured: true,
+        ok: false,
+        voices: [],
+        error: d.message || `HTTP ${res.status}: ${text.slice(0, 140)}`,
+      };
+    }
+    const rawVoices = d?.data?.voices_list || d?.voices_list || d?.data || [];
+    const voices = Array.isArray(rawVoices)
+      ? rawVoices.map((v) => ({
+          id: v.VoiceId || v.voiceId || v.id || "",
+          name: v.VoiceWebname || v.VoiceName || v.VoiceId || "Voice",
+          gender: v.VoiceGender || "",
+          engine: v.Engine || "neural",
+        })).filter((v) => v.id)
+      : [];
+    return {
+      configured: true,
+      ok: true,
+      voices,
+      voiceCount: voices.length,
+    };
+  } catch (err) {
+    return { configured: true, ok: false, voices: [], error: err.message };
+  }
+}
+
 function runFlowStatus() {
   const jobs = globalThis.__visualJobs;
   if (jobs) {
@@ -150,13 +200,18 @@ function runFlowStatus() {
 async function buildPayload(refreshFlow = false) {
   const envMap = readEnvFile(ENV_PATH);
   const elKey = getEffectiveKey("ELEVENLABS_API_KEY", envMap);
+  const vmKey = getEffectiveKey("VOICEMAKER_API_KEY", envMap);
+  const vmVoice = getEffectiveKey("VOICEMAKER_VOICE_ID", envMap) || "ai3-id-ID-Ardi";
   const geminiKey = getEffectiveKey("GEMINI_API_KEY", envMap);
   const groqKey = getEffectiveKey("GROQ_API_KEY", envMap);
   const elVoice = getEffectiveKey("ELEVENLABS_VOICE_ID", envMap) || "CwhRBWXzGAHq8TQ4Fs17";
   const flowProjectId = getEffectiveKey("FLOW_PROJECT_ID", envMap) || "75f37628-085c-4e79-845f-94b6597b771a";
   const agyBin = getEffectiveKey("AGY_BIN", envMap) || "";
 
-  const elevenlabs = await testElevenLabs(elKey);
+  const [elevenlabs, voicemaker] = await Promise.all([
+    testElevenLabs(elKey),
+    testVoicemaker(vmKey),
+  ]);
   const flow = refreshFlow
     ? runFlowStatus()
     : globalThis.__flowCreditsCache || { synced: false, hint: "Klik Sync / Buka Chrome Flow untuk cek status login & kredit." };
@@ -170,6 +225,11 @@ async function buildPayload(refreshFlow = false) {
       ...elevenlabs,
       maskedKey: maskSecret(elKey),
       voiceId: elVoice,
+    },
+    voicemaker: {
+      ...voicemaker,
+      maskedKey: maskSecret(vmKey),
+      voiceId: vmVoice,
     },
     aiProviders: {
       gemini: {

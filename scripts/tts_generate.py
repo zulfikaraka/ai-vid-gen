@@ -235,9 +235,9 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="Generate natural Indonesian VO + words.json")
     parser.add_argument("episode_dir", help="Path to episode directory containing episode.json")
-    parser.add_argument("--tier", choices=["free", "paid"], default=None,
-                        help="Shortcut: free = Gemini TTS, paid = ElevenLabs TTS")
-    parser.add_argument("--provider", choices=["gemini", "edge", "elevenlabs"], default=None,
+    parser.add_argument("--tier", choices=["local", "free", "paid"], default=None,
+                        help="Shortcut: local = OmniVoice GPU (0 cr), free = Gemini TTS, paid = ElevenLabs TTS")
+    parser.add_argument("--provider", choices=["omnivoice", "gemini", "edge", "elevenlabs"], default=None,
                         help="Explicit TTS provider (overrides default if --tier is not set)")
     parser.add_argument("--model", default="eleven_multilingual_v2",
                         help="ElevenLabs model_id (e.g. eleven_multilingual_v2 or eleven_flash_v2_5)")
@@ -249,18 +249,25 @@ def main() -> None:
     parser.add_argument("--sync-durations", action="store_true", default=True, help="Auto-update beat durations in episode.json to match real VO")
     args = parser.parse_args()
 
-    # Resolve provider from --tier (free -> gemini, paid -> elevenlabs) or --provider (default: gemini)
-    if args.tier == "paid":
+    # Resolve provider from --tier (local -> omnivoice, free -> gemini, paid -> elevenlabs)
+    if args.tier == "local":
+        provider = "omnivoice"
+    elif args.tier == "paid":
         provider = "elevenlabs"
     elif args.tier == "free":
         provider = "gemini"
     elif args.provider:
         provider = args.provider
     else:
-        provider = "gemini"
+        provider = "omnivoice"
 
     if not args.voice:
-        if provider == "gemini":
+        if provider == "omnivoice":
+            args.voice = os.environ.get(
+                "OMNIVOICE_PROMPT_PATH",
+                str(Path(__file__).resolve().parent.parent.parent / "assets" / "voices" / "sains60detik_voice.pt"),
+            )
+        elif provider == "gemini":
             args.voice = "Puck"
         elif provider == "elevenlabs":
             args.voice = os.environ.get("ELEVENLABS_VOICE_ID", "CwhRBWXzGAHq8TQ4Fs17")  # Roger (Premade)
@@ -283,7 +290,9 @@ def main() -> None:
         for seg in segments
         for b in seg["beats"]
     )
-    if provider == "elevenlabs":
+    if provider == "omnivoice":
+        print(f"[TTS] Tier=LOCAL (OmniVoice GPU Clone) | prompt={Path(args.voice).name} | {total_chars} chars (0 credits)", flush=True)
+    elif provider == "elevenlabs":
         mult = 0.5 if ("flash" in args.model or "turbo" in args.model) else 1.0
         est_credits = int(round(total_chars * mult))
         print(f"[TTS] Tier=PAID (ElevenLabs) | model={args.model} | voice={args.voice} | {total_chars} chars (~{est_credits} credits)", flush=True)
@@ -296,7 +305,68 @@ def main() -> None:
     all_beat_mp3s = []
     cursor = 0.0
 
-    if provider == "gemini":
+    if provider == "omnivoice":
+        workspace_root = Path(__file__).resolve().parent.parent.parent
+        omni_py = Path(
+            os.environ.get(
+                "OMNIVOICE_PYTHON",
+                str(workspace_root / "omnivoice" / ".venv" / "Scripts" / "python.exe"),
+            )
+        )
+        if not omni_py.exists():
+            sys.exit(f"OmniVoice venv Python tidak ditemukan di {omni_py}. Jalankan 'uv sync' di folder omnivoice/.")
+        synth_script = Path(__file__).resolve().parent / "omnivoice_synth.py"
+
+        pending_jobs = []
+        for seg in segments:
+            for b_idx, beat in enumerate(seg["beats"]):
+                narration = (beat.get("narration") or "").strip()
+                if not narration:
+                    continue
+                beat_mp3 = beats_dir / f"{seg['id']}_b{b_idx:02d}.mp3"
+                if args.force or not beat_mp3.exists() or beat_mp3.stat().st_size <= 1000:
+                    pending_jobs.append({
+                        "id": f"{seg['id']}_b{b_idx:02d}",
+                        "text": narration,
+                        "out_mp3": str(beat_mp3),
+                    })
+
+        if pending_jobs:
+            manifest_path = audio_dir / "_omnivoice_jobs.json"
+            manifest_path.write_text(json.dumps(pending_jobs, indent=2, ensure_ascii=False), encoding="utf-8")
+            subprocess.run(
+                [str(omni_py), str(synth_script), "--manifest", str(manifest_path), "--prompt", args.voice],
+                check=True,
+            )
+            manifest_path.unlink(missing_ok=True)
+        else:
+            print("  [Cached] Semua beat MP3 sudah tersedia (pakai --force untuk regenerate).", flush=True)
+
+        from faster_whisper import WhisperModel
+        print(f"Loading faster-whisper ({args.whisper_model}) for Indonesian word-level timestamps...", flush=True)
+        whisper_model = WhisperModel(args.whisper_model, device="cpu", compute_type="int8")
+
+        for seg in segments:
+            seg_mp3s = []
+            for b_idx, beat in enumerate(seg["beats"]):
+                narration = (beat.get("narration") or "").strip()
+                if not narration:
+                    cursor += float(beat.get("duration", 4))
+                    continue
+                beat_mp3 = beats_dir / f"{seg['id']}_b{b_idx:02d}.mp3"
+                dur = probe_duration(beat_mp3)
+                words = extract_words_whisper(beat_mp3, cursor, whisper_model)
+                all_words.extend(words)
+                if args.sync_durations:
+                    beat["duration"] = round(dur, 3)
+                seg_mp3s.append(beat_mp3)
+                all_beat_mp3s.append(beat_mp3)
+                cursor += dur
+            if seg_mp3s:
+                seg_out = audio_dir / f"vo_{seg['id']}.mp3"
+                concat_mp3s(seg_mp3s, seg_out)
+
+    elif provider == "gemini":
         api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         if not api_key:
             sys.exit("Missing GEMINI_API_KEY. Set it in .env or export GEMINI_API_KEY=...")

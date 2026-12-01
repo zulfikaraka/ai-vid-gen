@@ -49,7 +49,7 @@ export default function CreateVideoView({ episodes, onRefresh, onToast, onGoVide
 
   // Step 3: TTS job
   const [ttsJob, setTtsJob] = useState({ status: "idle", logs: [] });
-  const [ttsTier, setTtsTier] = useState("free"); // "free" (Gemini TTS) | "paid" (ElevenLabs)
+  const [ttsTier, setTtsTier] = useState("local"); // "local" (OmniVoice GPU) | "free" (Gemini TTS) | "paid" (ElevenLabs)
   const [ttsModel, setTtsModel] = useState("eleven_multilingual_v2");
   const [ttsVoice, setTtsVoice] = useState("CwhRBWXzGAHq8TQ4Fs17"); // Roger (Premade)
   const [ttsForce, setTtsForce] = useState(false);
@@ -247,7 +247,9 @@ export default function CreateVideoView({ episodes, onRefresh, onToast, onGoVide
     }
     setTtsJob(data);
     onToast(
-      ttsTier === "paid"
+      ttsTier === "local"
+        ? "🎙 Proses generate VO (Local GPU — OmniVoice Clone · 0 cr) dimulai..."
+        : ttsTier === "paid"
         ? `🎙 Proses generate VO (Paid — ElevenLabs ${ttsModel}) dimulai...`
         : "🎙 Proses generate VO (Free — Gemini TTS) dimulai..."
     );
@@ -546,6 +548,7 @@ export default function CreateVideoView({ episodes, onRefresh, onToast, onGoVide
                       onChange={(e) => setTtsTier(e.target.value)}
                       disabled={ttsJob.status === "running"}
                     >
+                      <option value="local">Local GPU — OmniVoice Clone (0 cr)</option>
                       <option value="free">Free — Gemini TTS (0 cr)</option>
                       <option value="paid">Paid — ElevenLabs</option>
                     </select>
@@ -591,6 +594,8 @@ export default function CreateVideoView({ episodes, onRefresh, onToast, onGoVide
                       <Mic size={14} />{" "}
                       {ttsJob.status === "running"
                         ? "Generating VO..."
+                        : ttsTier === "local"
+                        ? "Generate VO (OmniVoice 0 cr)"
                         : ttsTier === "paid"
                         ? "Generate VO (ElevenLabs)"
                         : "Generate VO (Gemini Free)"}
@@ -620,6 +625,8 @@ export default function CreateVideoView({ episodes, onRefresh, onToast, onGoVide
                         Estimasi biaya:{" "}
                         {ttsTier === "paid" ? (
                           <strong>~{estCredits.toLocaleString()} ElevenLabs credits</strong>
+                        ) : ttsTier === "local" ? (
+                          <strong>0 credits (OmniVoice Local RTX GPU)</strong>
                         ) : (
                           <strong>0 ElevenLabs credits (Gemini TTS Free)</strong>
                         )}

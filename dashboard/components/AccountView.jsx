@@ -36,6 +36,8 @@ export default function AccountView({ accounts, onRefresh, onToast }) {
   const [flowProjectId, setFlowProjectId] = useState("");
   const [elKeyInput, setElKeyInput] = useState("");
   const [elVoiceInput, setElVoiceInput] = useState("CwhRBWXzGAHq8TQ4Fs17");
+  const [vmKeyInput, setVmKeyInput] = useState("");
+  const [vmVoiceInput, setVmVoiceInput] = useState("ai3-id-ID-Ardi");
   const [geminiKeyInput, setGeminiKeyInput] = useState("");
   const [groqKeyInput, setGroqKeyInput] = useState("");
 
@@ -48,6 +50,7 @@ export default function AccountView({ accounts, onRefresh, onToast }) {
       setInteg(data);
       if (data.flow?.projectId) setFlowProjectId(data.flow.projectId);
       if (data.elevenlabs?.voiceId) setElVoiceInput(data.elevenlabs.voiceId);
+      if (data.voicemaker?.voiceId) setVmVoiceInput(data.voicemaker.voiceId);
       if (refreshFlow) {
         if (data.flow?.signedIn && data.flow?.inProject) {
           onToast(`✅ Google Flow terhubung (${data.flow.plan || "active"} · ${data.flow.credits ?? "?"} cr)`);
@@ -80,6 +83,7 @@ export default function AccountView({ accounts, onRefresh, onToast }) {
       if (!res.ok) throw new Error(data.error || "Gagal menyimpan konfigurasi");
       setInteg(data);
       if (values.ELEVENLABS_API_KEY) setElKeyInput("");
+      if (values.VOICEMAKER_API_KEY) setVmKeyInput("");
       if (values.GEMINI_API_KEY) setGeminiKeyInput("");
       if (values.GROQ_API_KEY) setGroqKeyInput("");
       onToast("✅ Konfigurasi tersimpan ke ai-vid-gen/.env");
@@ -282,6 +286,98 @@ export default function AccountView({ accounts, onRefresh, onToast }) {
               <li>Buka <strong>elevenlabs.io → Profile → API Keys → Create Key</strong> (pastikan izin <em>Text to Speech</em> dan <em>User Read</em> aktif agar counter sisa kredit terbaca).</li>
               <li>Paste key di kolom atas lalu klik <strong>Simpan &amp; Test ElevenLabs</strong> — langsung tersimpan ke <code>.env</code> dan aktif tanpa restart server.</li>
               <li><strong>Catatan Free Plan:</strong> Akun Free hanya bisa memakai <strong>Premade Voice</strong> (Roger, George, Sarah) via API. Untuk memakai Voice Library komunitas (seperti <em>Andi</em>) via API, perlu upgrade ke paket Starter ($5/bln).</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      {/* 2B. Voicemaker.in Section */}
+      <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <div className="space-between" style={{ flexWrap: "wrap", gap: 10 }}>
+          <div className="row">
+            <Mic size={21} color="#38bdf8" />
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 15 }}>Voicemaker.in (Text-to-Speech &amp; Speech-to-Text API)</div>
+              <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                Alternatif VO Bahasa Indonesia (<code>id-ID</code>) &amp; transkripsi Speech-to-Text · API Key disimpan lokal di <code>ai-vid-gen/.env</code>.
+              </div>
+            </div>
+          </div>
+          {integ?.voicemaker?.ok ? (
+            <span className="badge badge-green">
+              <CheckCircle2 size={12} /> Connected · {integ.voicemaker.voiceCount || 0} voice id-ID
+            </span>
+          ) : integ?.voicemaker?.configured ? (
+            <span className="badge badge-amber">Key Error</span>
+          ) : (
+            <span className="badge badge-slate">Not Connected</span>
+          )}
+        </div>
+
+        <div className="card-subtle" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="grid-2">
+            <div className="field">
+              <label>
+                VOICEMAKER_API_KEY{" "}
+                {integ?.voicemaker?.maskedKey && (
+                  <span style={{ color: "var(--green)", fontWeight: 600 }}>({integ.voicemaker.maskedKey})</span>
+                )}
+              </label>
+              <input
+                type="password"
+                value={vmKeyInput}
+                onChange={(e) => setVmKeyInput(e.target.value)}
+                placeholder={integ?.voicemaker?.configured ? "Kosongkan jika tidak ingin ganti key..." : "Bearer API Key Voicemaker..."}
+              />
+            </div>
+            <div className="field">
+              <label>Default Voice id-ID (VOICEMAKER_VOICE_ID)</label>
+              {integ?.voicemaker?.voices?.length > 0 ? (
+                <select value={vmVoiceInput} onChange={(e) => setVmVoiceInput(e.target.value)}>
+                  {integ.voicemaker.voices.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name} ({v.gender || v.engine}) — {v.id}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  value={vmVoiceInput}
+                  onChange={(e) => setVmVoiceInput(e.target.value)}
+                  placeholder="ai3-id-ID-Ardi"
+                />
+              )}
+            </div>
+          </div>
+          <div className="space-between" style={{ alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <div style={{ fontSize: 12, color: integ?.voicemaker?.error ? "#fca5a5" : "var(--muted)" }}>
+              {integ?.voicemaker?.error
+                ? `Error: ${integ.voicemaker.error}`
+                : integ?.voicemaker?.ok
+                ? "Koneksi aktif ke developer.voicemaker.in (TTS & STT siap dipakai)."
+                : "Masukkan API key dari developer.voicemaker.in lalu klik Simpan & Test."}
+            </div>
+            <button
+              className="btn btn-primary btn-sm"
+              disabled={savingKey === "voicemaker"}
+              onClick={() => {
+                const payload = { VOICEMAKER_VOICE_ID: vmVoiceInput.trim() };
+                if (vmKeyInput.trim()) payload.VOICEMAKER_API_KEY = vmKeyInput.trim();
+                saveEnv("voicemaker", payload);
+              }}
+            >
+              <KeyRound size={13} /> {savingKey === "voicemaker" ? "Menyimpan..." : "Simpan & Test Voicemaker"}
+            </button>
+          </div>
+        </div>
+
+        <div className="card-subtle" style={{ fontSize: 12, color: "var(--muted)", display: "flex", gap: 8, alignItems: "flex-start" }}>
+          <Info size={15} style={{ flexShrink: 0, marginTop: 2, color: "#38bdf8" }} />
+          <div>
+            <strong>Fungsi &amp; Cara Sync Voicemaker.in:</strong>
+            <ul style={{ marginLeft: 16, marginTop: 4, display: "flex", flexDirection: "column", gap: 2 }}>
+              <li>Ambil Bearer API Key di <strong>developer.voicemaker.in</strong>, paste di kolom atas, lalu klik <strong>Simpan &amp; Test Voicemaker</strong>.</li>
+              <li>Otomatis menarik daftar voice Bahasa Indonesia (<code>id-ID</code>) langsung dari endpoint <code>/api/v1/voice/list</code> dan siap dipakai untuk <strong>TTS</strong> (<code>/api/v1/voice/convert</code>) maupun <strong>Speech-to-Text</strong> (<code>/api/v1/speech-to-text</code>).</li>
             </ul>
           </div>
         </div>
