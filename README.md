@@ -13,10 +13,10 @@ Local-first, code-driven video production studio untuk channel **Sains 60 Detik*
    - **Paid — ElevenLabs (`--tier paid`):** Menggunakan `/v1/text-to-speech/{voice_id}/with-timestamps` (*native word timestamps*). Mendukung premade voices (`Roger`, `George`, `Sarah` — aman untuk Free/Paid API) dengan pilihan model `eleven_flash_v2_5` (`0.5 cr/char`) atau `eleven_multilingual_v2` (`1 cr/char`).
    - **Free — Gemini TTS (`--tier free`):** Menggunakan Google AI Studio (`GEMINI_API_KEY`) + `faster-whisper`.
    - **Voicemaker.in (Opsional):** Terhubung di menu Account (`VOICEMAKER_API_KEY`) untuk daftar voice `id-ID` dan Speech-to-Text (butuh paket Developer API aktif untuk sintesis TTS).
-3. **Visual Engine (2 Jalur)**
-   - **Google Flow Auto-Gen (`scripts/flow_generate_episode.mjs` + `../flow-mcp/`):** Automasi Chrome CDP (`127.0.0.1:9333`) untuk **GATE 2A 3D Stills (0 kredit)** dan **GATE 2B Veo Hero Clips** (dengan guard `max_credits` + auto **re-download gratis** dari library Flow agar tidak pernah generate ulang aset yang sudah ada).
-   - **HyperFrames Engine (`engine/`):** Merakit stills, Veo clips, *viral hook*, *chapter header*, *callout pointers*, dan *karaoke subtitles* menjadi Long 16:9 & Shorts 9:16.
-   - **motlab Engine (`../motlab/` & `../motlab-projects/`):** Jalur opsional *video-as-code* (`renderAt(t)` Canvas + WebCodecs) untuk seri **Pixel-Art Mechanical/Science Cutaway + Telemetry HUD** (0 kredit, review frame-by-frame di viewer `http://127.0.0.1:4173`).
+3. **Visual Engine (Dual-Engine Selector di Dashboard — 3D vs 8-Bit)**
+   - **Mode A — 3D Explainer (`hyperframes_3d`):** Google Flow Auto-Gen (`scripts/flow_generate_episode.mjs` + `../flow-mcp/`) untuk GATE 2A 3D Stills (0 cr) & GATE 2B Veo Hero Clips (auto re-download gratis) dirakit via **HyperFrames** (`engine/compiler/build_episode.mjs`) lengkap dengan `<audio id="sfx-track">`.
+   - **Mode B — 8-Bit Pixel-Art (`motlab_8bit`, 0 Kredit Flow):** Dikompilasi via `scripts/build_motlab_episode.mjs` menjadi proyek `motlab` 16:9 Long + 9:16 Shorts dengan 2 preset (*Engineering HUD* ala `@engineeredwithin1` & *Biology Cutaway* ala `@8bit_sciences`), dirender via `motlab render` (WebCodecs) langsung ke `output/*.mp4`.
+   - **Auto-SFX Generator (`scripts/sfx_generate.mjs`, 0 kredit):** Tersedia di Tab **3. Audio (VO)** untuk Mode A maupun Mode B — otomatis menghasilkan `sfx_master.wav` (Long) & `sfx_<modId>.wav` (Shorts) yang disinkronkan ke hook, chapter, badge, dan transisi beat.
 4. **Studio Dashboard (`dashboard/`, Next.js — `http://localhost:3000`)**
    - **Create Video:** 5 langkah end-to-end (Topic → Script & Metadata → Audio VO → Visual Assets Auto-Flow → Compile & Render Long/Shorts/All).
    - **Videos/Shorts:** Preview MP4, AI Polish judul/deskripsi/tags (tanpa baris `Source :`), Upload & Schedule ke YouTube dengan **Datepicker + Dropdown Jam WIB + Quick-Pick Rekomendasi Playbook**.

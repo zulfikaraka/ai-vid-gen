@@ -15,9 +15,11 @@ export async function GET(_request, { params }) {
 function runCommandStep(cmd, args, cwd, onLog) {
   return new Promise((resolve, reject) => {
     onLog(`$ ${cmd} ${args.join(" ")}`);
-    const child = spawn(cmd, args, { cwd, shell: true });
+    const useShell = cmd === "npx";
+    const child = spawn(cmd, args, { cwd, shell: useShell, windowsHide: true });
     child.stdout.on("data", (d) => onLog(String(d)));
     child.stderr.on("data", (d) => onLog(String(d)));
+    child.on("error", (err) => reject(err));
     child.on("close", (code) => {
       if (code === 0) resolve();
       else reject(new Error(`Command failed (${code}): ${cmd} ${args.join(" ")}`));
@@ -53,48 +55,100 @@ export async function POST(request, { params }) {
     if (state.logs.length > 300) state.logs = state.logs.slice(-300);
   };
 
+  const isMotlab = ep.episode?.engine === "motlab_8bit";
+  const workspaceRoot = path.resolve(PROJECT_ROOT, "..");
+  const motlabCli = path.join(workspaceRoot, "motlab", "bin", "motlab.js");
+
   (async () => {
     try {
-      // Refresh build/assets so newly uploaded clips/stills are always included
-      const buildAssets = path.join(EPISODES_DIR, cleanId, "build", "assets");
-      if (fs.existsSync(buildAssets)) {
-        fs.rmSync(buildAssets, { recursive: true, force: true });
-      }
+      const prefix = cleanId.split("_")[0] || cleanId;
+      const outDir = path.join(EPISODES_DIR, cleanId, "output");
+      fs.mkdirSync(outDir, { recursive: true });
 
-      await runCommandStep("node", ["engine/compiler/build_episode.mjs", `episodes/${cleanId}`], PROJECT_ROOT, pushLog);
+      if (isMotlab) {
+        await runCommandStep("node", ["scripts/build_motlab_episode.mjs", `episodes/${cleanId}`], PROJECT_ROOT, pushLog);
 
-      if (mode !== "compile") {
-        const prefix = cleanId.split("_")[0] || cleanId;
-        if (mode === "all" || mode === "long") {
-          await runCommandStep(
-            "npx",
-            [
-              "hyperframes",
-              "render",
-              "--composition",
-              `episodes/${cleanId}/build/long_16x9.html`,
-              "--output",
-              `episodes/${cleanId}/output/${prefix}_long_16x9.mp4`,
-            ],
-            PROJECT_ROOT,
-            pushLog
-          );
+        const buildMotlabDir = path.join(EPISODES_DIR, cleanId, "build_motlab");
+        const motlabOutDir = path.join(buildMotlabDir, "out");
+
+        if (mode !== "compile") {
+          const copyLatestMp4 = (targetName) => {
+            if (!fs.existsSync(motlabOutDir)) return false;
+            const mp4s = fs
+              .readdirSync(motlabOutDir)
+              .filter((f) => f.toLowerCase().endsWith(".mp4"))
+              .map((f) => ({ f, mtime: fs.statSync(path.join(motlabOutDir, f)).mtimeMs }))
+              .sort((a, b) => b.mtime - a.mtime);
+            if (!mp4s.length) return false;
+            fs.copyFileSync(path.join(motlabOutDir, mp4s[0].f), path.join(outDir, targetName));
+            pushLog(`✅ Saved -> output/${targetName}`);
+            return true;
+          };
+
+          if (mode === "all" || mode === "long") {
+            await runCommandStep(
+              "node",
+              [motlabCli, "render", path.join(buildMotlabDir, "project.json"), "--scale", "1"],
+              PROJECT_ROOT,
+              pushLog
+            );
+            copyLatestMp4(`${prefix}_long_16x9.mp4`);
+          }
+          if (mode === "all" || mode === "shorts") {
+            for (const mod of ep.episode.modules || []) {
+              const projFile = path.join(buildMotlabDir, `project-short-${mod.id}.json`);
+              if (!fs.existsSync(projFile)) continue;
+              await runCommandStep(
+                "node",
+                [motlabCli, "render", projFile, "--scale", "1"],
+                PROJECT_ROOT,
+                pushLog
+              );
+              copyLatestMp4(`${prefix}_short_${mod.id}_9x16.mp4`);
+            }
+          }
         }
-        if (mode === "all" || mode === "shorts") {
-          for (const mod of ep.episode.modules || []) {
+      } else {
+        // HyperFrames 3D pipeline
+        const buildAssets = path.join(EPISODES_DIR, cleanId, "build", "assets");
+        if (fs.existsSync(buildAssets)) {
+          fs.rmSync(buildAssets, { recursive: true, force: true });
+        }
+
+        await runCommandStep("node", ["engine/compiler/build_episode.mjs", `episodes/${cleanId}`], PROJECT_ROOT, pushLog);
+
+        if (mode !== "compile") {
+          if (mode === "all" || mode === "long") {
             await runCommandStep(
               "npx",
               [
                 "hyperframes",
                 "render",
                 "--composition",
-                `episodes/${cleanId}/build/short_${mod.id}_9x16.html`,
+                `episodes/${cleanId}/build/long_16x9.html`,
                 "--output",
-                `episodes/${cleanId}/output/${prefix}_short_${mod.id}_9x16.mp4`,
+                `episodes/${cleanId}/output/${prefix}_long_16x9.mp4`,
               ],
               PROJECT_ROOT,
               pushLog
             );
+          }
+          if (mode === "all" || mode === "shorts") {
+            for (const mod of ep.episode.modules || []) {
+              await runCommandStep(
+                "npx",
+                [
+                  "hyperframes",
+                  "render",
+                  "--composition",
+                  `episodes/${cleanId}/build/short_${mod.id}_9x16.html`,
+                  "--output",
+                  `episodes/${cleanId}/output/${prefix}_short_${mod.id}_9x16.mp4`,
+                ],
+                PROJECT_ROOT,
+                pushLog
+              );
+            }
           }
         }
       }

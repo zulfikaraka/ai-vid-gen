@@ -312,7 +312,15 @@ export function listEpisodes() {
   return dirs.map((id) => getEpisode(id)).filter(Boolean);
 }
 
-export function createEpisode({ id, title, pillar = "tech", angle = "", watermark = "SAINS 60 DETIK" }) {
+export function createEpisode({
+  id,
+  title,
+  pillar = "tech",
+  angle = "",
+  watermark = "SAINS 60 DETIK",
+  engine = "hyperframes_3d",
+  pixelPreset = "engineering_hud",
+}) {
   const cleanId = safeId(id);
   if (!cleanId) throw new Error("Episode ID is required");
   const epDir = path.join(EPISODES_DIR, cleanId);
@@ -328,9 +336,11 @@ export function createEpisode({ id, title, pillar = "tech", angle = "", watermar
       title: title || cleanId,
       pillar,
       angle,
+      engine: engine === "motlab_8bit" ? "motlab_8bit" : "hyperframes_3d",
+      pixelPreset: pixelPreset === "biology_cutaway" ? "biology_cutaway" : "engineering_hud",
       watermark,
       status: "topic_locked",
-      audio: { vo: "audio/vo_master.mp3", bgm: "audio/bgm.mp3" },
+      audio: { vo: "audio/vo_master.mp3", bgm: "audio/bgm.mp3", sfx: "audio/sfx_master.wav" },
       intro: { beats: [] },
       modules: [],
       outro: { beats: [] },

@@ -10,6 +10,7 @@ tools/
 __pycache__/
 *.pyc
 episodes/*/build/
+episodes/*/build_motlab/
 episodes/*/output/
 episodes/*/audio/beats/
 .DS_Store

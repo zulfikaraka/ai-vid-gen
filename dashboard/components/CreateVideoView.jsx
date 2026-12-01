@@ -37,6 +37,7 @@ export default function CreateVideoView({ episodes, onRefresh, onToast, onGoVide
 
   // Step 1: Topic generator
   const [pillar, setPillar] = useState("tech");
+  const [engineMode, setEngineMode] = useState("hyperframes_3d"); // "hyperframes_3d" | "motlab_8bit_eng" | "motlab_8bit_bio"
   const [customHint, setCustomHint] = useState("");
   const [ideas, setIdeas] = useState([]);
   const [loadingIdeas, setLoadingIdeas] = useState(false);
@@ -47,8 +48,9 @@ export default function CreateVideoView({ episodes, onRefresh, onToast, onGoVide
   const [scriptJsonText, setScriptJsonText] = useState("");
   const [savingScript, setSavingScript] = useState(false);
 
-  // Step 3: TTS job
+  // Step 3: TTS + Auto-SFX job
   const [ttsJob, setTtsJob] = useState({ status: "idle", logs: [] });
+  const [generatingSfx, setGeneratingSfx] = useState(false);
   const [ttsTier, setTtsTier] = useState("local"); // "local" (OmniVoice GPU) | "free" (Gemini TTS) | "paid" (ElevenLabs)
   const [ttsModel, setTtsModel] = useState("eleven_multilingual_v2");
   const [ttsVoice, setTtsVoice] = useState("CwhRBWXzGAHq8TQ4Fs17"); // Roger (Premade)
@@ -159,6 +161,8 @@ export default function CreateVideoView({ episodes, onRefresh, onToast, onGoVide
 
   async function handleSelectIdeaAndCreate(idea) {
     try {
+      const isMotlab = engineMode.startsWith("motlab_8bit");
+      const pixelPreset = engineMode === "motlab_8bit_bio" ? "biology_cutaway" : "engineering_hud";
       const res = await fetch("/api/episodes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -167,6 +171,8 @@ export default function CreateVideoView({ episodes, onRefresh, onToast, onGoVide
           title: idea.title,
           pillar,
           angle: idea.angle,
+          engine: isMotlab ? "motlab_8bit" : "hyperframes_3d",
+          pixelPreset,
         }),
       });
       const data = await res.json();
@@ -225,6 +231,43 @@ export default function CreateVideoView({ episodes, onRefresh, onToast, onGoVide
       onToast(`❌ JSON tidak valid / gagal simpan: ${err.message}`);
     } finally {
       setSavingScript(false);
+    }
+  }
+
+  async function handleGenerateSfx() {
+    if (!currentEp) return;
+    setGeneratingSfx(true);
+    try {
+      const res = await fetch(`/api/episodes/${currentEp.id}/sfx`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Gagal generate Auto-SFX");
+      onToast("✅ Auto-SFX (Long + Shorts) berhasil dibuat (0 kredit)!");
+      await onRefresh();
+    } catch (err) {
+      onToast(`❌ ${err.message}`);
+    } finally {
+      setGeneratingSfx(false);
+    }
+  }
+
+  async function handleUpdateEpisodeEngine(nextEngine, nextPreset) {
+    if (!currentEp) return;
+    try {
+      const updated = {
+        ...currentEp.episode,
+        engine: nextEngine,
+        ...(nextPreset ? { pixelPreset: nextPreset } : {}),
+      };
+      const res = await fetch(`/api/episodes/${currentEp.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ episode: updated }),
+      });
+      if (!res.ok) throw new Error("Gagal mengubah engine episode");
+      onToast(`✅ Engine episode diubah ke ${nextEngine === "motlab_8bit" ? "8-Bit (motlab)" : "3D (HyperFrames + Flow)"}`);
+      await onRefresh();
+    } catch (err) {
+      onToast(`❌ ${err.message}`);
     }
   }
 
@@ -401,7 +444,7 @@ export default function CreateVideoView({ episodes, onRefresh, onToast, onGoVide
         {/* TAB 1: TOPIC & TITLE */}
         {step === "topic" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            <div className="grid-2">
+            <div className="grid-3">
               <div className="field">
                 <label>Pilar Topik</label>
                 <select value={pillar} onChange={(e) => setPillar(e.target.value)}>
@@ -413,11 +456,19 @@ export default function CreateVideoView({ episodes, onRefresh, onToast, onGoVide
                 </select>
               </div>
               <div className="field">
+                <label>Style / Engine Animasi</label>
+                <select value={engineMode} onChange={(e) => setEngineMode(e.target.value)}>
+                  <option value="hyperframes_3d">3D Explainer — HyperFrames + Google Flow</option>
+                  <option value="motlab_8bit_eng">8-Bit Engineering HUD — motlab (0 cr)</option>
+                  <option value="motlab_8bit_bio">8-Bit Biology Cutaway — motlab (0 cr)</option>
+                </select>
+              </div>
+              <div className="field">
                 <label>Fokus / Arahan Tambahan (opsional)</label>
                 <input
                   value={customHint}
                   onChange={(e) => setCustomHint(e.target.value)}
-                  placeholder="mis: mitos tentang kopi pagi, AC mobil, atau fast charging..."
+                  placeholder="mis: mitos kopi pagi, cara kerja ketel..."
                 />
               </div>
             </div>
@@ -600,6 +651,14 @@ export default function CreateVideoView({ episodes, onRefresh, onToast, onGoVide
                         ? "Generate VO (ElevenLabs)"
                         : "Generate VO (Gemini Free)"}
                     </button>
+                    <button
+                      className="btn"
+                      onClick={handleGenerateSfx}
+                      disabled={generatingSfx || ttsJob.status === "running"}
+                      title="Generate track Auto-SFX (whoosh, boom, UI tick) untuk Long & Shorts (0 kredit)"
+                    >
+                      <Sparkles size={14} /> {generatingSfx ? "Generating SFX..." : "Generate Auto-SFX (0 cr)"}
+                    </button>
                     <button className="btn btn-success" onClick={() => setStep("visuals")}>
                       Approve &amp; Lanjut Visual <ArrowRight size={14} />
                     </button>
@@ -666,16 +725,84 @@ export default function CreateVideoView({ episodes, onRefresh, onToast, onGoVide
           <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
             {!currentEp ? (
               <div style={{ color: "var(--muted)" }}>Pilih episode dulu.</div>
+            ) : currentEp.episode?.engine === "motlab_8bit" ? (
+              <>
+                <div className="space-between" style={{ flexWrap: "wrap", gap: 10 }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 15 }}>
+                      Visual Engine: 8-Bit Pixel-Art (<code>motlab</code> · 0 Kredit Flow)
+                    </div>
+                    <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                      Semua scene digambar otomatis sebagai animasi pixel-art Canvas 270×480 + Telemetry HUD tanpa butuh stills/Veo dari Google Flow.
+                    </div>
+                  </div>
+                  <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
+                    <select
+                      className="input"
+                      style={{ width: "auto", fontSize: 12.5 }}
+                      value={currentEp.episode.pixelPreset || "engineering_hud"}
+                      onChange={(e) => handleUpdateEpisodeEngine("motlab_8bit", e.target.value)}
+                    >
+                      <option value="engineering_hud">Preset: 8-Bit Engineering HUD (@engineeredwithin1)</option>
+                      <option value="biology_cutaway">Preset: 8-Bit Biology Cutaway (@8bit_sciences)</option>
+                    </select>
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => handleUpdateEpisodeEngine("hyperframes_3d")}
+                      title="Pindah ke mode 3D HyperFrames + Google Flow"
+                    >
+                      Switch ke 3D (Flow)
+                    </button>
+                    <button className="btn btn-success" onClick={() => setStep("render")}>
+                      Approve &amp; Lanjut Render <ArrowRight size={14} />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="card-subtle" style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13 }}>
+                  <div className="space-between" style={{ flexWrap: "wrap", gap: 8 }}>
+                    <span>
+                      Total scene siap dikompilasi ke <code>build_motlab/</code>:{" "}
+                      <strong>
+                        {(currentEp.episode.intro?.beats?.length || 0) +
+                          (currentEp.episode.modules || []).reduce((a, m) => a + (m.beats?.length || 0), 0) +
+                          (currentEp.episode.outro?.beats?.length || 0)}{" "}
+                        beats
+                      </strong>{" "}
+                      (1 Long 16:9 + {(currentEp.episode.modules || []).length} Shorts 9:16) · <strong>0 Kredit Flow</strong>
+                    </span>
+                    <button
+                      className="btn btn-primary btn-sm"
+                      disabled={renderJob.status === "running"}
+                      onClick={() => handleStartRender("compile")}
+                    >
+                      <Sparkles size={13} /> {renderJob.status === "running" ? "Building..." : "Build 8-Bit Scenes Sekarang"}
+                    </button>
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                    Setelah klik <strong>Build 8-Bit Scenes</strong>, kamu bisa langsung klik <strong>Approve &amp; Lanjut Render</strong> untuk ekspor MP4 16:9 &amp; 9:16 lewat <code>motlab</code> (WebCodecs), atau review frame-by-frame di <code>http://127.0.0.1:4173</code>.
+                  </div>
+                </div>
+
+                {renderJob.logs?.length > 0 && <div className="log-box">{renderJob.logs.join("\n")}</div>}
+              </>
             ) : (
               <>
                 <div className="space-between" style={{ flexWrap: "wrap", gap: 10 }}>
                   <div>
-                    <div style={{ fontWeight: 700, fontSize: 15 }}>Visual Assets (GATE 2A Stills &amp; GATE 2B Veo Clips)</div>
+                    <div style={{ fontWeight: 700, fontSize: 15 }}>Visual Assets (3D HyperFrames · GATE 2A Stills &amp; GATE 2B Veo Clips)</div>
                     <div style={{ fontSize: 12, color: "var(--muted)" }}>
                       Generate otomatis lewat Chrome Google Flow (<code>flow-mcp</code>) atau upload manual langsung ke <code>assets/</code>.
                     </div>
                   </div>
                   <div className="row" style={{ flexWrap: "wrap" }}>
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => handleUpdateEpisodeEngine("motlab_8bit", "engineering_hud")}
+                      title="Ganti episode ini ke mode 8-Bit Pixel-Art (motlab, 0 kredit Flow)"
+                    >
+                      Switch ke 8-Bit (motlab)
+                    </button>
                     <button className="btn" onClick={handleCheckFlowStatus} disabled={checkingFlow || visualJob.status === "running"}>
                       <RefreshCw size={14} /> {checkingFlow ? "Cek Flow..." : "Cek Status Flow"}
                     </button>
@@ -875,10 +1002,21 @@ export default function CreateVideoView({ episodes, onRefresh, onToast, onGoVide
               <>
                 <div className="space-between">
                   <div>
-                    <div style={{ fontWeight: 700, fontSize: 15 }}>Compile &amp; Batch Render (HyperFrames)</div>
+                    <div style={{ fontWeight: 700, fontSize: 15 }}>
+                      Compile &amp; Batch Render ({currentEp.episode?.engine === "motlab_8bit" ? "motlab 8-Bit WebCodecs" : "HyperFrames 3D"})
+                    </div>
                     <div style={{ fontSize: 12, color: "var(--muted)" }}>
-                      Menjalankan <code>build_episode.mjs</code> + <code>hyperframes render</code> untuk 1 Long 16:9 +{" "}
-                      {(currentEp.episode.modules || []).length} Shorts 9:16.
+                      {currentEp.episode?.engine === "motlab_8bit" ? (
+                        <>
+                          Menjalankan <code>build_motlab_episode.mjs</code> + <code>motlab render</code> (0 kredit) untuk 1 Long 16:9 +{" "}
+                          {(currentEp.episode.modules || []).length} Shorts 9:16.
+                        </>
+                      ) : (
+                        <>
+                          Menjalankan <code>build_episode.mjs</code> + <code>hyperframes render</code> untuk 1 Long 16:9 +{" "}
+                          {(currentEp.episode.modules || []).length} Shorts 9:16.
+                        </>
+                      )}
                     </div>
                   </div>
                   <div className="row">

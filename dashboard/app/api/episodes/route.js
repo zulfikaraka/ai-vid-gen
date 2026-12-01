@@ -12,11 +12,11 @@ export async function GET() {
 export async function POST(request) {
   try {
     const body = await request.json();
-    const { id, title, pillar, angle } = body;
+    const { id, title, pillar, angle, engine, pixelPreset } = body;
     if (!id || !title) {
       return NextResponse.json({ error: "id dan title wajib diisi" }, { status: 400 });
     }
-    const episode = createEpisode({ id, title, pillar, angle });
+    const episode = createEpisode({ id, title, pillar, angle, engine, pixelPreset });
     return NextResponse.json({ episode });
   } catch (err) {
     return NextResponse.json({ error: err.message }, { status: 500 });

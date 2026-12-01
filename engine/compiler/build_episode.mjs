@@ -273,7 +273,7 @@ function renderBeat(beat, idx, relStart, format) {
       </div>`;
 }
 
-function buildCompositionHtml({ title, format, width, height, totalDuration, beats, words, offsetStart, watermark, audioSrc, bgmSrc }) {
+function buildCompositionHtml({ title, format, width, height, totalDuration, beats, words, offsetStart, watermark, audioSrc, bgmSrc, sfxSrc }) {
   const sceneHtml = beats
     .map((b, idx) => renderBeat(b, idx, b.absStart - offsetStart, format))
     .join("\n");
@@ -286,6 +286,10 @@ function buildCompositionHtml({ title, format, width, height, totalDuration, bea
 
   const bgmHtml = bgmSrc && fs.existsSync(path.join(absEpDir, bgmSrc))
     ? `<audio id="bgm-track" class="clip" src="${esc(bgmSrc)}" data-start="0" data-duration="${fmtSec(totalDuration)}" data-track-index="9"></audio>`
+    : "";
+
+  const sfxHtml = sfxSrc && fs.existsSync(path.join(absEpDir, sfxSrc))
+    ? `<audio id="sfx-track" class="clip" src="${esc(sfxSrc)}" data-start="0" data-duration="${fmtSec(totalDuration)}" data-track-index="10"></audio>`
     : "";
 
   return `<!DOCTYPE html>
@@ -304,6 +308,7 @@ function buildCompositionHtml({ title, format, width, height, totalDuration, bea
     ${watermark ? `<div id="channel-watermark" class="watermark">${esc(watermark)}</div>` : ""}
     ${audioHtml}
     ${bgmHtml}
+    ${sfxHtml}
   </div>
   <script>
     (function () {
@@ -414,6 +419,7 @@ const longHtml = buildCompositionHtml({
   watermark: episode.watermark || "SAINS 60 DETIK",
   audioSrc: episode.audio?.vo,
   bgmSrc: episode.audio?.bgm,
+  sfxSrc: episode.audio?.sfx || "audio/sfx_master.wav",
 });
 const longOutPath = path.join(buildDir, "long_16x9.html");
 fs.writeFileSync(longOutPath, longHtml, "utf8");
@@ -434,6 +440,7 @@ for (const seg of timedSegments.filter((s) => s.kind === "module")) {
     watermark: episode.watermark || "SAINS 60 DETIK",
     audioSrc: seg.audio_vo || null,
     bgmSrc: episode.audio?.bgm,
+    sfxSrc: `audio/sfx_${seg.id}.wav`,
   });
   const shortOutPath = path.join(buildDir, `short_${seg.id}_9x16.html`);
   fs.writeFileSync(shortOutPath, shortHtml, "utf8");
