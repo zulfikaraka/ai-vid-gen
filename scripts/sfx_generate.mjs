@@ -126,6 +126,46 @@ function createMixer(durationSec) {
     }
   };
 
+  // 6) Camera mechanical shutter double-click (aperture / photo scenes)
+  const addShutterClick = (t0, gain = 0.22) => {
+    addMechClick(t0, gain);
+    addMechClick(t0 + 0.075, gain * 0.72);
+  };
+
+  // 7) Rising servo / L-rod telescoping whir (8-bit mechanical motion)
+  const addServoExtend = (t0, dur = 0.45, gain = 0.13) => {
+    const start = Math.floor(t0 * SR);
+    const len = Math.floor(dur * SR);
+    for (let j = 0; j < len; j++) {
+      const u = j / SR;
+      const frac = j / len;
+      const env = Math.sin(Math.PI * frac) ** 0.8;
+      const freq = 220 + frac * 540;
+      const sq = Math.sign(Math.sin(2 * Math.PI * freq * u)) * 0.35 + Math.sin(2 * Math.PI * freq * u) * 0.65;
+      add(start + j, sq * env * gain, sq * env * gain);
+    }
+  };
+
+  // 8) Retro 8-bit laser / scanner ray sweep (light rays, shadow trace, microscope)
+  const addLaserSweep = (t0, dur = 0.32, gain = 0.12) => {
+    const start = Math.floor(t0 * SR);
+    const len = Math.floor(dur * SR);
+    for (let j = 0; j < len; j++) {
+      const u = j / SR;
+      const frac = j / len;
+      const env = Math.sin(Math.PI * frac);
+      const freq = 1150 - frac * 620;
+      const wave = Math.sign(Math.sin(2 * Math.PI * freq * u)) * 0.4 + Math.sin(2 * Math.PI * freq * u) * 0.6;
+      add(start + j, wave * env * gain, wave * env * gain);
+    }
+  };
+
+  // 9) Ascending 8-bit arpeggio blip (stat bars / myth chips pop-in)
+  const addBarBlip = (t0, stepIdx = 0, gain = 0.13) => {
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    addTechTick(t0, notes[stepIdx % notes.length], gain);
+  };
+
   const writeWav = (outPath) => {
     const dataBytes = N * 4;
     const buf = Buffer.alloc(44 + dataBytes);
@@ -151,7 +191,28 @@ function createMixer(durationSec) {
     fs.writeFileSync(outPath, buf);
   };
 
-  return { addSubBoom, addWhoosh, addTechTick, addMechClick, addChime, writeWav };
+  return {
+    addSubBoom,
+    addWhoosh,
+    addTechTick,
+    addMechClick,
+    addChime,
+    addShutterClick,
+    addServoExtend,
+    addLaserSweep,
+    addBarBlip,
+    writeWav,
+  };
+}
+
+function detectSceneRig(beat) {
+  const txt = `${beat.chapter?.line1 || ""} ${beat.chapter?.line2 || ""} ${beat.narration || ""} ${beat.visual?.prompt || ""}`.toLowerCase();
+  if (/(molekul|gesekan atmosfer|berudara|dibanding|split.*comparison|drag)/.test(txt)) return "vacuum_vs_air";
+  if (/(bendera|tiang|pendulum|flag|berkibar|inersia)/.test(txt)) return "lunar_flag_pendulum";
+  if (/(bintang|exposure|eksposur|kamera|hasselblad|lensa|shutter|aperture|gelap|silau)/.test(txt)) return "camera_exposure";
+  if (/(bayangan|shadow|kontur|kawah|berbukit|sejajar|perspektif|wide-angle|lereng)/.test(txt)) return "shadow_terrain";
+  if (/(apollo|bulan|1969|astronot|rekayasa studio)/.test(txt)) return "apollo_overview";
+  return episode.pixelPreset === "biology_cutaway" ? "biology_cutaway" : "engineering_cutaway";
 }
 
 function renderTrackForBeats(beats, outPath) {
@@ -163,6 +224,7 @@ function renderTrackForBeats(beats, outPath) {
     const dur = Math.max(0.5, Number(beat.duration || 4));
     const kind = beat.visual?.kind || "";
     const procType = beat.visual?.procedural?.type || "";
+    const rig = detectSceneRig(beat);
 
     if (idx === 0) {
       mx.addSubBoom(0.05, 0.26);
@@ -174,12 +236,52 @@ function renderTrackForBeats(beats, outPath) {
       mx.addWhoosh(Math.max(0, cursor - 0.08), 0.26, 0.09);
     }
 
-    if (procType === "viral_hook" || beat.theme === "cutaway") {
-      mx.addTechTick(cursor + 0.35, 988, 0.11);
+    // Object-motion synced SFX for Mode 8-bit sprites
+    if (is8Bit) {
+      if (rig === "lunar_flag_pendulum") {
+        mx.addServoExtend(cursor + 0.65, 0.55, 0.12);
+        mx.addMechClick(cursor + 1.45, 0.18);
+        for (let t = 2.2; t < dur - 0.8; t += 2.1) {
+          mx.addWhoosh(cursor + t, 0.28, 0.09);
+        }
+      } else if (rig === "vacuum_vs_air") {
+        mx.addTechTick(cursor + 0.7, 680, 0.1);
+        mx.addTechTick(cursor + 1.3, 740, 0.09);
+        mx.addLaserSweep(cursor + 2.4, 0.35, 0.1);
+        if (dur > 5) mx.addWhoosh(cursor + 4.4, 0.3, 0.09);
+      } else if (rig === "camera_exposure") {
+        mx.addServoExtend(cursor + 0.55, 0.35, 0.1);
+        mx.addShutterClick(cursor + 1.5, 0.22);
+        mx.addBarBlip(cursor + 2.6, 1, 0.11);
+        if (dur > 5.5) mx.addShutterClick(cursor + 4.6, 0.18);
+      } else if (rig === "shadow_terrain") {
+        mx.addLaserSweep(cursor + 0.45, 0.42, 0.11);
+        mx.addTechTick(cursor + 1.65, 920, 0.11);
+        if (dur > 4.8) mx.addLaserSweep(cursor + 3.6, 0.36, 0.1);
+      } else if (rig === "apollo_overview") {
+        mx.addShutterClick(cursor + 1.6, 0.2);
+        if (dur > 5) mx.addLaserSweep(cursor + 3.8, 0.32, 0.09);
+      } else {
+        mx.addServoExtend(cursor + 0.5, 0.32, 0.09);
+        mx.addMechClick(cursor + Math.min(dur * 0.45, 1.8), 0.16);
+      }
+    } else if (beat.microscope) {
+      mx.addMechClick(cursor + Math.min(dur * 0.45, 1.4), 0.14);
     }
-    if (beat.microscope || is8Bit) {
-      mx.addMechClick(cursor + Math.min(dur * 0.45, 1.4), is8Bit ? 0.2 : 0.14);
+
+    if (procType === "viral_hook") {
+      mx.addBarBlip(cursor + 0.55, 0, 0.12);
+      mx.addBarBlip(cursor + 0.8, 1, 0.12);
+      mx.addBarBlip(cursor + 1.05, 2, 0.12);
+    } else if (procType === "stat_bars") {
+      const items = beat.visual?.procedural?.items || [];
+      items.slice(0, 4).forEach((_, si) => {
+        mx.addBarBlip(cursor + 0.3 + si * 0.26, si, 0.12);
+      });
+    } else if (beat.theme === "cutaway") {
+      mx.addTechTick(cursor + 0.35, 988, 0.1);
     }
+
     if (Array.isArray(beat.badges) && beat.badges.length > 0) {
       beat.badges.slice(0, 3).forEach((_, bi) => {
         mx.addTechTick(cursor + 0.5 + bi * 0.35, 784 + bi * 110, 0.09);

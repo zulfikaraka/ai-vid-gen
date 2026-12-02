@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getEpisode, saveEpisode, saveVideoMetadata } from "@/lib/store";
+import { deleteEpisode, getEpisode, saveEpisode, saveVideoMetadata } from "@/lib/store";
 
 export async function GET(_request, { params }) {
   try {
@@ -32,6 +32,20 @@ export async function PUT(request, { params }) {
     }
 
     return NextResponse.json({ error: "Invalid payload" }, { status: 400 });
+  } catch (err) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}
+
+export async function DELETE(request, { params }) {
+  try {
+    const { id } = await params;
+    const url = new URL(request.url);
+    const mode = url.searchParams.get("mode") === "permanent" ? "permanent" : "trash";
+    const outputOnly = url.searchParams.get("outputOnly") === "1";
+    const videoFile = url.searchParams.get("videoFile") || null;
+    const result = deleteEpisode(id, { mode, outputOnly, videoFile });
+    return NextResponse.json({ success: true, ...result });
   } catch (err) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }

@@ -173,16 +173,18 @@ function findThumbnailFile(epDir, outputDir, preferredStillSrc) {
 }
 
 function collectRequiredAssets(episode, epDir) {
-  const allBeats = [
-    ...(episode.intro?.beats || []),
-    ...(episode.modules || []).flatMap((m) => m.beats || []),
-    ...(episode.outro?.beats || []),
+  const labeledBeats = [
+    ...(episode.intro?.beats || []).map((b) => ({ ...b, _segLabel: "Intro" })),
+    ...(episode.modules || []).flatMap((m) =>
+      (m.beats || []).map((b) => ({ ...b, _segLabel: m.title || m.id }))
+    ),
+    ...(episode.outro?.beats || []).map((b) => ({ ...b, _segLabel: "Outro" })),
   ];
   const stills = [];
   const clips = [];
   const seen = new Set();
 
-  for (const b of allBeats) {
+  for (const b of labeledBeats) {
     const src = b.visual?.src;
     if (!src || seen.has(src)) continue;
     seen.add(src);
@@ -197,7 +199,54 @@ function collectRequiredAssets(episode, epDir) {
     if (b.visual.kind === "veo_video") clips.push(entry);
     else if (b.visual.kind === "still_3d") stills.push(entry);
   }
-  return { stills, clips };
+
+  const pixelPreset = episode.pixelPreset === "biology_cutaway" ? "biology_cutaway" : "engineering_hud";
+  const prefix8Bit =
+    pixelPreset === "biology_cutaway"
+      ? "Crisp 16-bit / 8-bit retro pixel-art biological cutaway illustration on dark violet background (#120c1c), clean blocky pixel edges, anatomical cross-section layers and glowing cellular details, NO text, NO watermark. Scene: "
+      : "Crisp 16-bit / 8-bit retro pixel-art mechanical engineering cutaway illustration on deep blueprint navy background (#091224), clean blocky pixel edges, isometric 2.5D technical diagram with cyan and amber highlights, NO text, NO watermark. Scene: ";
+
+  const stills8Bit = labeledBeats.map((b, idx) => {
+    const fileName = `scene_${String(idx + 1).padStart(2, "0")}.png`;
+    const src = `assets/stills_8bit/${fileName}`;
+    const absPath = path.join(epDir, src);
+    const exists = fs.existsSync(absPath);
+    const mtimeMs = exists ? Math.floor(fs.statSync(absPath).mtimeMs) : 0;
+    const rawPrompt = (b.visual?.prompt || b.chapter?.line1 || b.narration || episode.title || "").trim();
+    return {
+      index: idx + 1,
+      fileName,
+      src,
+      segment: b._segLabel,
+      headline: b.chapter?.line1 || b._segLabel || episode.title || episode.id,
+      narration: b.narration || "",
+      duration: Math.max(1.5, Number(b.duration || 4)),
+      prompt: rawPrompt ? prefix8Bit + rawPrompt : "",
+      exists,
+      mtimeMs,
+    };
+  });
+
+  const motlabScenes = labeledBeats.map((b, idx) => {
+    const fileName = `long-${String(idx + 1).padStart(2, "0")}.html`;
+    const src = `build_motlab/scenes/${fileName}`;
+    const absPath = path.join(epDir, src);
+    const exists = fs.existsSync(absPath);
+    const mtimeMs = exists ? Math.floor(fs.statSync(absPath).mtimeMs) : 0;
+    return {
+      index: idx + 1,
+      fileName,
+      src,
+      segment: b._segLabel,
+      headline: b.chapter?.line1 || b._segLabel || episode.title || episode.id,
+      narration: b.narration || "",
+      duration: Math.max(1.5, Number(b.duration || 4)),
+      exists,
+      mtimeMs,
+    };
+  });
+
+  return { stills, clips, stills8Bit, motlabScenes };
 }
 
 function computeUploadStatus(uploadRecord) {
@@ -304,13 +353,15 @@ export function listEpisodes() {
   if (!fs.existsSync(EPISODES_DIR)) return [];
   const dirs = fs
     .readdirSync(EPISODES_DIR, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && fs.existsSync(path.join(EPISODES_DIR, d.name, "episode.json")))
+    .filter((d) => d.isDirectory() && d.name !== "_trash" && fs.existsSync(path.join(EPISODES_DIR, d.name, "episode.json")))
     .map((d) => d.name)
     .sort()
     .reverse();
 
   return dirs.map((id) => getEpisode(id)).filter(Boolean);
 }
+
+const VALID_PIXEL_PRESETS = ["engineering_hud", "biology_cutaway", "glow_sketch", "chalkboard", "flat_vector", "minimal_line"];
 
 export function createEpisode({
   id,
@@ -337,7 +388,7 @@ export function createEpisode({
       pillar,
       angle,
       engine: engine === "motlab_8bit" ? "motlab_8bit" : "hyperframes_3d",
-      pixelPreset: pixelPreset === "biology_cutaway" ? "biology_cutaway" : "engineering_hud",
+      pixelPreset: VALID_PIXEL_PRESETS.includes(pixelPreset) ? pixelPreset : "engineering_hud",
       watermark,
       status: "topic_locked",
       audio: { vo: "audio/vo_master.mp3", bgm: "audio/bgm.mp3", sfx: "audio/sfx_master.wav" },
@@ -358,6 +409,54 @@ export function saveEpisode(rawId, episodeObj) {
   const epJsonPath = path.join(epDir, "episode.json");
   fs.writeFileSync(epJsonPath, JSON.stringify(episodeObj, null, 2), "utf8");
   return getEpisode(id);
+}
+
+export function deleteEpisode(rawId, { mode = "trash", outputOnly = false, videoFile = null } = {}) {
+  const id = safeId(rawId);
+  if (!id || id === "_trash") throw new Error("ID episode tidak valid");
+  const epDir = path.resolve(EPISODES_DIR, id);
+  if (!epDir.startsWith(path.resolve(EPISODES_DIR) + path.sep) || !fs.existsSync(epDir)) {
+    throw new Error("Episode tidak ditemukan");
+  }
+
+  if (videoFile) {
+    const absFile = path.resolve(epDir, videoFile);
+    const outDir = path.resolve(epDir, "output");
+    if (!absFile.startsWith(outDir + path.sep)) {
+      throw new Error("Path file output tidak valid");
+    }
+    if (fs.existsSync(absFile)) {
+      fs.unlinkSync(absFile);
+    }
+    return { deleted: "video_file", id, videoFile };
+  }
+
+  if (outputOnly) {
+    const outDir = path.join(epDir, "output");
+    let count = 0;
+    if (fs.existsSync(outDir)) {
+      for (const f of fs.readdirSync(outDir)) {
+        if (/\.mp4$/i.test(f)) {
+          fs.unlinkSync(path.join(outDir, f));
+          count++;
+        }
+      }
+    }
+    return { deleted: "output_only", id, count };
+  }
+
+  if (mode === "permanent") {
+    fs.rmSync(epDir, { recursive: true, force: true });
+    return { deleted: "permanent", id };
+  }
+
+  // Default: safe soft-delete into episodes/_trash/<id>_<timestamp>
+  const trashRoot = path.join(EPISODES_DIR, "_trash");
+  ensureDir(trashRoot);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const destDir = path.join(trashRoot, `${id}_${stamp}`);
+  fs.renameSync(epDir, destDir);
+  return { deleted: "trash", id, trashPath: `episodes/_trash/${id}_${stamp}` };
 }
 
 export function saveVideoMetadata(rawId, kind, moduleId, { title, description, tags, hashtags }) {

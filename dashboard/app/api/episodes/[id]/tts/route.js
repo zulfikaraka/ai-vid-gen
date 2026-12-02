@@ -4,6 +4,22 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { EPISODES_DIR, PROJECT_ROOT, safeId } from "@/lib/store";
 
+function resolvePython() {
+  const localAppData = process.env.LOCALAPPDATA || "";
+  const userProfile = process.env.USERPROFILE || "";
+  const candidates = [
+    process.env.HERMES_PY,
+    path.join(PROJECT_ROOT, ".venv", "Scripts", "python.exe"),
+    localAppData ? path.join(localAppData, "hermes", "hermes-agent", "venv", "Scripts", "python.exe") : "",
+    path.resolve(PROJECT_ROOT, "..", "omnivoice", ".venv", "Scripts", "python.exe"),
+    userProfile ? path.join(userProfile, ".local", "bin", "python3.11.exe") : "",
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return "python";
+}
+
 const jobs = globalThis.__ttsJobs || (globalThis.__ttsJobs = new Map());
 
 export async function GET(_request, { params }) {
@@ -57,7 +73,8 @@ export async function POST(request, { params }) {
   if (voice) pyArgs.push("--voice", voice);
   if (force) pyArgs.push("--force");
 
-  const pyBin = process.env.HERMES_PY || "python";
+  const pyBin = resolvePython();
+  state.logs.push(`Using Python: ${pyBin}`);
   const child = spawn(pyBin, pyArgs, {
     cwd: PROJECT_ROOT,
     windowsHide: true,

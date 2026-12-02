@@ -13,4 +13,6 @@ episodes/*/build/
 episodes/*/build_motlab/
 episodes/*/output/
 episodes/*/audio/beats/
+episodes/_trash/
+style_demos/
 .DS_Store

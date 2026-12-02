@@ -6,6 +6,18 @@ import { EPISODES_DIR, PROJECT_ROOT, safeId } from "@/lib/store";
 
 const jobs = globalThis.__visualJobs || (globalThis.__visualJobs = new Map());
 
+function resolveBlender() {
+  const candidates = [
+    process.env.BLENDER_BIN,
+    "D:\\Werk\\Blender\\blender.exe",
+    "C:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe",
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return "blender";
+}
+
 function findRunningJob() {
   for (const [epId, job] of jobs.entries()) {
     if (job?.status === "running") return { epId, job };
@@ -87,37 +99,57 @@ export async function POST(request, { params }) {
   }
 
   const body = await request.json().catch(() => ({}));
-  const mode = body.mode === "clips" ? "clips" : "stills";
+  const mode = ["clips", "stills_8bit", "stills"].includes(body.mode) ? body.mode : "stills";
+  // Mode 8-bit ALWAYS uses Blender automatically; Mode 3D supports choosing "flow" or "blender"
+  const provider = mode === "stills_8bit" ? "blender" : body.provider === "blender" ? "blender" : "flow";
   const fileName = typeof body.fileName === "string" && body.fileName.trim() ? path.basename(body.fileName.trim()) : "";
   const force = Boolean(body.force);
-  const maxCredits = mode === "clips" ? Math.max(0, Math.min(100, Number(body.maxCredits ?? 25) || 25)) : 0;
+  const maxCredits = provider === "flow" && mode === "clips" ? Math.max(0, Math.min(100, Number(body.maxCredits ?? 25) || 25)) : 0;
   const model = typeof body.model === "string" && body.model.trim() ? body.model.trim() : "";
 
-  const label = fileName
-    ? `${mode === "clips" ? "Veo Clip" : "3D Still"} (${fileName})`
-    : mode === "clips"
-    ? `Missing Veo Clips (max ${maxCredits} cr/clip)`
-    : "Missing 3D Stills (0 credits)";
+  const label =
+    provider === "blender"
+      ? fileName
+        ? `Blender ${mode === "stills_8bit" ? "8-Bit" : mode === "clips" ? "3D Clip" : "3D Still"} (${fileName}) · 0 cr`
+        : `Blender Missing ${mode === "stills_8bit" ? "8-Bit Assets" : mode === "clips" ? "3D Clips" : "3D Stills"} (0 cr)`
+      : fileName
+      ? `${mode === "clips" ? "Veo Clip" : "3D Still"} (${fileName})`
+      : mode === "clips"
+      ? `Missing Veo Clips (max ${maxCredits} cr/clip)`
+      : "Missing 3D Stills (0 credits)";
 
   const state = {
     status: "running",
     mode,
+    provider,
     fileName: fileName || null,
-    logs: [`🚀 Starting Google Flow auto-generation: ${label}...`],
+    logs: [`🚀 Starting ${provider === "blender" ? "Blender 5.2 GPU" : "Google Flow"} generation: ${label}...`],
     startedAt: new Date().toISOString(),
   };
   jobs.set(cleanId, state);
 
-  const scriptPath = path.join(PROJECT_ROOT, "scripts", "flow_generate_episode.mjs");
-  const nodeArgs = [scriptPath, `episodes/${cleanId}`, "--mode", mode];
-  if (fileName) nodeArgs.push("--file", fileName);
-  if (force) nodeArgs.push("--force");
-  if (mode === "clips") {
-    nodeArgs.push("--max-credits", String(maxCredits));
-    if (model) nodeArgs.push("--model", model);
+  let cmd = "node";
+  let cmdArgs = [];
+  if (provider === "blender") {
+    cmd = resolveBlender();
+    const blenderScript = path.join(PROJECT_ROOT, "scripts", "blender_generate_episode.py");
+    const blenderMode = mode === "stills_8bit" ? "stills_8bit" : mode === "clips" ? "clips_3d" : "stills_3d";
+    cmdArgs = ["-b", "-P", blenderScript, "--", `episodes/${cleanId}`, "--mode", blenderMode];
+    if (fileName) cmdArgs.push("--file", fileName);
+    if (force) cmdArgs.push("--force");
+    state.logs.push(`Using Blender: ${cmd}`);
+  } else {
+    const scriptPath = path.join(PROJECT_ROOT, "scripts", "flow_generate_episode.mjs");
+    cmdArgs = [scriptPath, `episodes/${cleanId}`, "--mode", mode];
+    if (fileName) cmdArgs.push("--file", fileName);
+    if (force) cmdArgs.push("--force");
+    if (mode === "clips") {
+      cmdArgs.push("--max-credits", String(maxCredits));
+      if (model) cmdArgs.push("--model", model);
+    }
   }
 
-  const child = spawn("node", nodeArgs, {
+  const child = spawn(cmd, cmdArgs, {
     cwd: PROJECT_ROOT,
     windowsHide: true,
   });
@@ -133,13 +165,17 @@ export async function POST(request, { params }) {
   child.on("error", (err) => {
     state.status = "error";
     state.finishedAt = new Date().toISOString();
-    state.logs.push(`❌ Failed to start Flow script: ${err.message}`);
+    state.logs.push(`❌ Failed to start ${provider === "blender" ? "Blender" : "Flow"} (${cmd}): ${err.message}`);
   });
   child.on("close", (code) => {
     state.status = code === 0 ? "done" : "error";
     state.exitCode = code;
     state.finishedAt = new Date().toISOString();
-    state.logs.push(code === 0 ? "✅ Flow visual generation finished." : `❌ Flow visual generation exited with code ${code}`);
+    state.logs.push(
+      code === 0
+        ? `✅ ${provider === "blender" ? "Blender" : "Flow"} visual generation finished.`
+        : `❌ ${provider === "blender" ? "Blender" : "Flow"} visual generation exited with code ${code}`
+    );
   });
 
   return NextResponse.json(state);

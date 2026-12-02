@@ -9,7 +9,8 @@ export async function POST(request, { params }) {
     const cleanId = safeId(id);
     const formData = await request.formData();
     const file = formData.get("file");
-    const targetSubdir = formData.get("subdir") === "clips" ? "clips" : "stills";
+    const rawSubdir = String(formData.get("subdir") || "");
+    const targetSubdir = ["clips", "stills_8bit", "stills"].includes(rawSubdir) ? rawSubdir : "stills";
     const targetName = String(formData.get("fileName") || file?.name || "").replace(/[^a-zA-Z0-9._-]/g, "_");
 
     if (!file || typeof file.arrayBuffer !== "function" || !targetName) {

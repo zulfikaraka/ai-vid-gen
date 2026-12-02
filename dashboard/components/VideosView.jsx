@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import {
   Film,
   Smartphone,
@@ -13,7 +13,10 @@ import {
   CheckCircle2,
   CircleDashed,
   RefreshCw,
+  Trash2,
+  Image as ImageIcon,
 } from "lucide-react";
+import ImageLightbox from "./ImageLightbox";
 
 function formatDateTime(iso) {
   if (!iso) return "—";
@@ -73,6 +76,136 @@ export default function VideosView({ episodes, accounts, onRefresh, onToast }) {
   const [scheduleLocal, setScheduleLocal] = useState("");
   const [uploading, setUploading] = useState(false);
 
+  // Thumbnail Generator State (Long Videos)
+  const [thumbBgs, setThumbBgs] = useState([]);
+  const [thumbBgSrc, setThumbBgSrc] = useState("");
+  const [thumbText, setThumbText] = useState("");
+  const [thumbBadge, setThumbBadge] = useState("");
+  const [thumbStyle, setThumbStyle] = useState("bold_yellow");
+  const [thumbPreview, setThumbPreview] = useState(null);
+  const [thumbMtime, setThumbMtime] = useState(0);
+  const [thumbLint, setThumbLint] = useState(null);
+  const [thumbJob, setThumbJob] = useState({ status: "idle", logs: [] });
+  const [composingThumb, setComposingThumb] = useState(false);
+  const [lintingThumb, setLintingThumb] = useState(false);
+  const [lightboxImg, setLightboxImg] = useState(null);
+
+  useEffect(() => {
+    if (!selected || thumbJob.status !== "running") return;
+    const timer = setInterval(async () => {
+      try {
+        const r = await fetch(`/api/episodes/${selected.episodeId}/thumbnail?job=1`);
+        const d = await r.json();
+        setThumbJob(d);
+        if (d.status !== "running") {
+          clearInterval(timer);
+          if (d.status === "done") {
+            onToast("✅ Thumbnail background dari Flow selesai!");
+            loadThumbnailInfo(selected.episodeId, title, thumbText, "output/thumbnail_bg.png");
+          }
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [selected?.episodeId, thumbJob.status]);
+
+  async function loadThumbnailInfo(episodeId, curTitle = "", curThumb = "", preferBg = "") {
+    try {
+      const qs = new URLSearchParams();
+      if (curTitle) qs.set("title", curTitle);
+      if (curThumb) qs.set("thumb", curThumb);
+      const r = await fetch(`/api/episodes/${episodeId}/thumbnail?${qs.toString()}`);
+      if (!r.ok) return;
+      const d = await r.json();
+      setThumbBgs(d.backgrounds || []);
+      setThumbPreview(d.thumbnail || null);
+      setThumbMtime(d.mtimeMs || 0);
+      setThumbLint(d.lint || null);
+      if (d.job) setThumbJob(d.job);
+      if (preferBg && (d.backgrounds || []).some((b) => b.src === preferBg)) {
+        setThumbBgSrc(preferBg);
+      } else if ((d.backgrounds || []).length > 0) {
+        setThumbBgSrc((prev) =>
+          (d.backgrounds || []).some((b) => b.src === prev) ? prev : d.backgrounds[0].src
+        );
+      } else {
+        setThumbBgSrc("");
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleGenerateThumbBg() {
+    if (!selected) return;
+    try {
+      const r = await fetch(`/api/episodes/${selected.episodeId}/thumbnail`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "generate_bg", prompt: title || selected.episodeTitle }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "Gagal memulai generate background Flow");
+      setThumbJob(d);
+      onToast("🚀 Generating Thumbnail BG via Google Flow (0 cr)...");
+    } catch (err) {
+      onToast(`❌ ${err.message}`);
+    }
+  }
+
+  async function handleLintThumb() {
+    if (!selected) return;
+    setLintingThumb(true);
+    try {
+      const r = await fetch(`/api/episodes/${selected.episodeId}/thumbnail`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "lint", title, thumbText }),
+      });
+      const d = await r.json();
+      setThumbLint(d.lint || null);
+    } finally {
+      setLintingThumb(false);
+    }
+  }
+
+  async function handleComposeThumbnail() {
+    if (!selected) return;
+    if (!thumbBgSrc) {
+      onToast("⚠️ Pilih background still dulu atau klik Generate BG via Flow.");
+      return;
+    }
+    setComposingThumb(true);
+    try {
+      const r = await fetch(`/api/episodes/${selected.episodeId}/thumbnail`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "compose",
+          bgSrc: thumbBgSrc,
+          thumbText,
+          badgeText: thumbBadge,
+          style: thumbStyle,
+          title,
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "Gagal generate thumbnail");
+      setThumbPreview(d.thumbnail);
+      setThumbMtime(d.mtimeMs);
+      if (d.lint) setThumbLint(d.lint);
+      if (d.backgrounds) setThumbBgs(d.backgrounds);
+      onToast("✅ Thumbnail 1280×720 siap dipakai untuk Upload YouTube!");
+      await onRefresh();
+    } catch (err) {
+      onToast(`❌ ${err.message}`);
+    } finally {
+      setComposingThumb(false);
+    }
+  }
+
   const longVideos = useMemo(() => {
     return episodes
       .filter((e) => episodeFilter === "all" || e.id === episodeFilter)
@@ -104,6 +237,17 @@ export default function VideosView({ episodes, accounts, onRefresh, onToast }) {
     setScheduleLocal(
       `${tmr.getFullYear()}-${pad(tmr.getMonth() + 1)}-${pad(tmr.getDate())}T${pad(tmr.getHours())}:${pad(tmr.getMinutes())}`
     );
+
+    if (item.kind === "long") {
+      const ep = episodes.find((e) => e.id === item.episodeId);
+      const is8Bit = ep?.episode?.engine === "motlab_8bit";
+      setThumbStyle(is8Bit ? "8bit_hud" : "bold_yellow");
+      setThumbText("");
+      setThumbBadge("BUKTI SAINS");
+      setThumbLint(null);
+      setThumbJob({ status: "idle", logs: [] });
+      loadThumbnailInfo(item.episodeId, item.metadata?.title || "", "");
+    }
   }
 
   async function handleSaveDraft() {
@@ -267,6 +411,36 @@ export default function VideosView({ episodes, accounts, onRefresh, onToast }) {
     }
   }
 
+  async function handleDeleteVideo(item) {
+    const isShortFile = item.kind === "short" && Boolean(item.videoFile);
+    const ytWarn =
+      item.status === "uploaded"
+        ? "\n\n⚠️ Video ini sudah di-upload ke YouTube. Hapus di sini hanya menghapus file lokal (video di YouTube tetap aman)."
+        : "";
+    const msg = isShortFile
+      ? `Hapus file MP4 hasil render "${item.videoFile}" untuk Short "${item.metadata?.title || item.moduleId}"?${ytWarn}`
+      : `Hapus episode "${item.episodeId}"? Folder akan dipindahkan ke episodes/_trash/ (masih bisa di-restore manual).${ytWarn}`;
+    if (!window.confirm(msg)) return;
+
+    try {
+      const qs = isShortFile
+        ? `?videoFile=${encodeURIComponent(item.videoFile)}`
+        : "?mode=trash";
+      const res = await fetch(`/api/episodes/${item.episodeId}${qs}`, { method: "DELETE" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Gagal menghapus video");
+      onToast(
+        isShortFile
+          ? `🗑️ File ${item.videoFile} berhasil dihapus`
+          : `🗑️ Episode ${item.episodeId} dipindahkan ke ${data.trashPath}`
+      );
+      if (selected?.key === item.key) setSelected(null);
+      await onRefresh();
+    } catch (err) {
+      onToast(`❌ ${err.message}`);
+    }
+  }
+
   return (
     <div>
       <div className="page-header">
@@ -315,7 +489,7 @@ export default function VideosView({ episodes, accounts, onRefresh, onToast }) {
                 <th>Judul Video</th>
                 <th style={{ width: 145 }}>Status Upload</th>
                 <th style={{ width: 185 }}>Date &amp; Time Upload</th>
-                <th style={{ width: 110, textAlign: "right" }}>Action</th>
+                <th style={{ width: 150, textAlign: "right" }}>Action</th>
               </tr>
             </thead>
             <tbody>
@@ -386,9 +560,23 @@ export default function VideosView({ episodes, accounts, onRefresh, onToast }) {
                       )}
                     </td>
                     <td style={{ textAlign: "right" }}>
-                      <button className="btn btn-sm btn-primary" onClick={() => openDetail(item)}>
-                        Detail
-                      </button>
+                      <div style={{ display: "inline-flex", gap: 6, justifyContent: "flex-end" }}>
+                        <button className="btn btn-sm btn-primary" onClick={() => openDetail(item)}>
+                          Detail
+                        </button>
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => handleDeleteVideo(item)}
+                          title={
+                            item.kind === "short" && item.videoFile
+                              ? "Hapus file MP4 Short ini"
+                              : "Hapus episode (pindah ke _trash)"
+                          }
+                          style={{ color: "#f87171", borderColor: "rgba(248,113,113,0.35)" }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -565,6 +753,171 @@ export default function VideosView({ episodes, accounts, onRefresh, onToast }) {
                 />
               </div>
 
+              {/* Thumbnail Generator Panel (Long Videos) */}
+              {selected.kind === "long" && (
+                <div className="card-subtle" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  <div className="space-between" style={{ flexWrap: "wrap", gap: 8 }}>
+                    <div style={{ fontWeight: 700, fontSize: 13.5, display: "flex", alignItems: "center", gap: 6 }}>
+                      <ImageIcon size={15} /> Thumbnail Generator (1280×720 · Hybrid)
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={thumbJob.status === "running"}
+                      onClick={handleGenerateThumbBg}
+                    >
+                      <Sparkles size={13} />{" "}
+                      {thumbJob.status === "running" ? "Generating BG..." : "Generate BG via Flow (0 cr)"}
+                    </button>
+                  </div>
+
+                  {/* Preview: Full + Feed Size Check */}
+                  {thumbPreview && (
+                    <div style={{ display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap" }}>
+                      <div style={{ flex: "1 1 240px" }}>
+                        <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 4 }}>
+                          Preview 1280×720 (<code>{thumbPreview}</code>)
+                        </div>
+                        <img
+                          src={`/api/media/${selected.episodeId}/${thumbPreview}?v=${thumbMtime}`}
+                          alt="Thumbnail Preview"
+                          title="Klik untuk lihat full size"
+                          onClick={() =>
+                            setLightboxImg({
+                              src: `/api/media/${selected.episodeId}/${thumbPreview}?v=${thumbMtime}`,
+                              title: `Thumbnail — ${title || selected.episodeId}`,
+                              pixelated: thumbStyle === "8bit_hud",
+                            })
+                          }
+                          style={{
+                            width: "100%",
+                            borderRadius: 8,
+                            border: "1px solid rgba(255,255,255,0.12)",
+                            cursor: "zoom-in",
+                          }}
+                        />
+                      </div>
+                      <div style={{ width: 156 }}>
+                        <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 4 }}>Feed Mobile</div>
+                        <img
+                          src={`/api/media/${selected.episodeId}/${thumbPreview}?v=${thumbMtime}`}
+                          alt="Feed Size Preview"
+                          style={{ width: 156, height: 88, objectFit: "cover", borderRadius: 6, border: "1px solid rgba(255,255,255,0.12)" }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid-2">
+                    <div className="field">
+                      <label>Background Still ({thumbBgs.length} tersedia)</label>
+                      <select value={thumbBgSrc} onChange={(e) => setThumbBgSrc(e.target.value)}>
+                        {thumbBgs.length === 0 ? (
+                          <option value="">Belum ada still — klik Generate BG via Flow</option>
+                        ) : (
+                          thumbBgs.map((b) => (
+                            <option key={b.src} value={b.src}>
+                              {b.label}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label>Style Overlay</label>
+                      <select value={thumbStyle} onChange={(e) => setThumbStyle(e.target.value)}>
+                        <option value="bold_yellow">Bold Yellow (High Contrast)</option>
+                        <option value="red_alert">Red Alert (Myth Buster)</option>
+                        <option value="cyan_tech">Cyan Tech (Science/Tech)</option>
+                        <option value="8bit_hud">8-Bit HUD (Retro Pixel)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid-2">
+                    <div className="field">
+                      <label>
+                        <span>Teks Thumbnail (2–4 kata)</span>
+                        <span className="field-hint">
+                          {thumbText.trim() ? thumbText.trim().split(/\s+/).length : 0}/4 kata
+                        </span>
+                      </label>
+                      <input
+                        value={thumbText}
+                        onChange={(e) => setThumbText(e.target.value)}
+                        placeholder="mis: BUKAN STUDIO / HUKUM FISIKA"
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Badge Kicker (opsional)</label>
+                      <input
+                        value={thumbBadge}
+                        onChange={(e) => setThumbBadge(e.target.value)}
+                        placeholder="mis: BUKTI SAINS"
+                      />
+                    </div>
+                  </div>
+
+                  {/* yt-package Pairing Lint Result */}
+                  {thumbLint && (
+                    <div
+                      style={{
+                        padding: 10,
+                        borderRadius: 8,
+                        background: "rgba(15, 23, 42, 0.7)",
+                        border: "1px solid rgba(255,255,255,0.08)",
+                        fontSize: 12,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 4,
+                      }}
+                    >
+                      <div className="space-between">
+                        <strong>yt-package Pairing Check (Judul + Thumbnail)</strong>
+                        <span
+                          className={`badge ${
+                            thumbLint.score >= 80 ? "badge-green" : thumbLint.score >= 60 ? "badge-amber" : "badge-slate"
+                          }`}
+                        >
+                          Skor {thumbLint.score}/100
+                        </span>
+                      </div>
+                      {(thumbLint.issues || []).map(([k, msg], idx) => (
+                        <div key={idx} style={{ color: "#fbbf24" }}>
+                          • <strong>{k}:</strong> {msg}
+                        </div>
+                      ))}
+                      {(thumbLint.good || []).slice(0, 2).map((msg, idx) => (
+                        <div key={`g${idx}`} style={{ color: "#4ade80" }}>
+                          ✓ {msg}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {thumbJob.logs?.length > 0 && <div className="log-box">{thumbJob.logs.join("\n")}</div>}
+
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={composingThumb || !thumbBgSrc}
+                      onClick={handleComposeThumbnail}
+                    >
+                      <ImageIcon size={13} /> {composingThumb ? "Composing..." : "Generate Thumbnail (1280×720)"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={lintingThumb || !title}
+                      onClick={handleLintThumb}
+                    >
+                      <CheckCircle2 size={13} /> {lintingThumb ? "Checking..." : "Cek Pairing (yt-package)"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Upload / Schedule Panel */}
               <div className="card-subtle" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                 <div style={{ fontWeight: 700, fontSize: 13.5 }}>Upload / Schedule ke YouTube</div>
@@ -712,6 +1065,7 @@ export default function VideosView({ episodes, accounts, onRefresh, onToast }) {
           </div>
         </div>
       )}
+      <ImageLightbox image={lightboxImg} onClose={() => setLightboxImg(null)} />
     </div>
   );
 }

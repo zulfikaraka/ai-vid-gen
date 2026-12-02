@@ -27,16 +27,17 @@ const opt = (name, def = "") => {
 };
 const hasFlag = (name) => args.includes(`--${name}`);
 
-const mode = opt("mode", "stills"); // "status" | "stills" | "clips"
-const episodeArg = args.find((a) => !a.startsWith("--") && a !== mode && a !== opt("file") && a !== opt("max-credits") && a !== opt("model") && a !== opt("project"));
+const mode = opt("mode", "stills"); // "status" | "stills" | "stills_8bit" | "thumbnail" | "clips"
+const customPrompt = opt("prompt", "");
+const episodeArg = args.find((a) => !a.startsWith("--") && a !== mode && a !== opt("file") && a !== opt("max-credits") && a !== opt("model") && a !== opt("project") && a !== customPrompt);
 const targetFile = opt("file", "");
 const force = hasFlag("force");
-const maxCredits = Math.max(0, Number.parseInt(opt("max-credits", mode === "stills" ? "0" : "25"), 10) || 0);
+const maxCredits = Math.max(0, Number.parseInt(opt("max-credits", mode === "clips" ? "25" : "0"), 10) || 0);
 const model = opt("model", "");
 const projectId = opt("project", DEFAULT_PROJECT_ID);
 
-if (!["status", "stills", "clips"].includes(mode)) {
-  console.error(`Invalid --mode "${mode}". Use status | stills | clips.`);
+if (!["status", "stills", "stills_8bit", "thumbnail", "clips"].includes(mode)) {
+  console.error(`Invalid --mode "${mode}". Use status | stills | stills_8bit | thumbnail | clips.`);
   process.exit(1);
 }
 
@@ -150,10 +151,66 @@ if (!fs.existsSync(epJsonPath)) {
   process.exit(1);
 }
 
+function build8BitPrompt(beat, preset, episodeTitle) {
+  const base = (beat.visual?.prompt || beat.chapter?.line1 || beat.narration || episodeTitle || "").trim();
+  const isBio = preset === "biology_cutaway";
+  const prefix = isBio
+    ? "Crisp 16-bit / 8-bit retro pixel-art biological cutaway illustration on dark violet background (#120c1c), clean blocky pixel edges, anatomical cross-section layers and glowing cellular details, educational science game sprite art, NO text, NO letters, NO watermark. Scene: "
+    : "Crisp 16-bit / 8-bit retro pixel-art mechanical engineering cutaway illustration on deep blueprint navy background (#091224), clean blocky pixel edges, isometric 2.5D technical diagram with cyan and amber highlights, NO text, NO letters, NO watermark. Scene: ";
+  return prefix + base;
+}
+
+function collect8BitAssets(episode, epDir) {
+  const allBeats = [
+    ...(episode.intro?.beats || []),
+    ...(episode.modules || []).flatMap((m) => m.beats || []),
+    ...(episode.outro?.beats || []),
+  ];
+  const preset = episode.pixelPreset === "biology_cutaway" ? "biology_cutaway" : "engineering_hud";
+  return allBeats.map((b, idx) => {
+    const fileName = `scene_${String(idx + 1).padStart(2, "0")}.png`;
+    const src = `assets/stills_8bit/${fileName}`;
+    const destPath = path.join(epDir, src);
+    return {
+      src,
+      fileName,
+      destPath,
+      prompt: build8BitPrompt(b, preset, episode.title),
+      exists: fs.existsSync(destPath),
+    };
+  });
+}
+
+function buildThumbnailAsset(episode, epDir, overridePrompt) {
+  const is8Bit = episode.engine === "motlab_8bit";
+  const isBio = episode.pixelPreset === "biology_cutaway";
+  const subject = (overridePrompt || episode.title || episode.id).trim();
+  const style = is8Bit
+    ? isBio
+      ? "Dramatic YouTube thumbnail hero art in crisp 16-bit / 8-bit retro pixel-art biological cutaway style on dark violet background (#120c1c), main subject positioned on the right half leaving dark breathing space on the left for text, high contrast, glowing details, NO text, NO letters, NO watermark. Subject: "
+      : "Dramatic YouTube thumbnail hero art in crisp 16-bit / 8-bit retro pixel-art mechanical cutaway style on deep blueprint navy background (#091224), main subject positioned on the right half leaving dark breathing space on the left for text, high contrast cyan and gold lighting, NO text, NO letters, NO watermark. Subject: "
+    : "Dramatic high-contrast YouTube thumbnail hero visual, Cinema4D Octane 3D scientific cutaway diorama, main hero object positioned on the right half with clean dark moody navy space on the left for text overlay, rim lighting, ultra sharp focus, NO text, NO letters, NO watermark. Subject: ";
+  const destPath = path.join(epDir, "output", "thumbnail_bg.png");
+  return [
+    {
+      src: "output/thumbnail_bg.png",
+      fileName: "thumbnail_bg.png",
+      destPath,
+      prompt: style + subject,
+      exists: fs.existsSync(destPath),
+    },
+  ];
+}
+
 const episode = JSON.parse(fs.readFileSync(epJsonPath, "utf8"));
 const isVideo = mode === "clips";
 const targetKind = isVideo ? "veo_video" : "still_3d";
-const allItems = collectAssets(episode, epDir, targetKind);
+const allItems =
+  mode === "thumbnail"
+    ? buildThumbnailAsset(episode, epDir, customPrompt)
+    : mode === "stills_8bit"
+    ? collect8BitAssets(episode, epDir)
+    : collectAssets(episode, epDir, targetKind);
 
 let queue = allItems;
 if (targetFile) {
@@ -222,14 +279,27 @@ const pauseMs = Number(process.env.FLOW_MCP_PAUSE_S || (isVideo ? 12 : 6)) * 100
 for (let i = 0; i < queue.length; i++) {
   const item = queue[i];
   const stem = path.basename(item.fileName, path.extname(item.fileName));
-  console.log(`\n[${i + 1}/${queue.length}] ${isVideo ? "Veo clip" : "3D still"}: ${item.fileName}`);
+  const flowStem =
+    mode === "stills_8bit"
+      ? `8bit-${stem}`
+      : mode === "thumbnail"
+      ? `thumb-${stem}`
+      : stem;
+  const kindLabel = isVideo
+    ? "Veo clip"
+    : mode === "stills_8bit"
+    ? "8-Bit still"
+    : mode === "thumbnail"
+    ? "Thumbnail BG"
+    : "3D still";
+  console.log(`\n[${i + 1}/${queue.length}] ${kindLabel}: ${item.fileName}`);
 
   // 1) Free re-download if already generated in Flow project (saves credits & time!)
-  const existing = !force ? findExistingFlowAsset(stem, isVideo) : null;
+  const existing = !force ? findExistingFlowAsset(flowStem, isVideo) : null;
   if (existing) {
     try {
       console.log(`  ♻️ Ditemukan di Flow ("${existing.name}") — re-download gratis (0 credits)...`);
-      const files = await downloadAsset(existing.name, path.join(tempOutDir, stem), "original");
+      const files = await downloadAsset(existing.name, path.join(tempOutDir, flowStem), "original");
       if (!files.length || !fs.existsSync(files[0])) {
         throw new Error("Re-download tidak mengembalikan file.");
       }
@@ -254,7 +324,7 @@ for (let i = 0; i < queue.length; i++) {
   }
 
   const job = {
-    id: `${episode.id}-${stem}`,
+    id: `${episode.id}-${flowStem}`,
     status: "running",
     params: {
       prompt: item.prompt,
@@ -266,7 +336,7 @@ for (let i = 0; i < queue.length; i++) {
       retries: 1,
       download_quality: "original",
       output_dir: tempOutDir,
-      file_stem: stem,
+      file_stem: flowStem,
     },
     files: [],
     attempts: 1,
